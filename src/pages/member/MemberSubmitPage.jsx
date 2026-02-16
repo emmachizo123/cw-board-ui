@@ -3,11 +3,8 @@
  * ------------------------------------
  * Board Member: Submit answers to backend (token-based).
  *
- * Responsibilities:
- * - Load draft answers from sessionStorage
- * - Validate that at least one answer exists
- * - POST to /api/v1/portal/{token}/responses?finalize=true
- * - On success: clear local draft + navigate to thank-you
+ * Lock:
+ * - If assignment.status === "responded", block re-submission.
  */
 
 import React, { useMemo, useState } from "react";
@@ -64,6 +61,7 @@ export default function MemberSubmitPage() {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [okMsg, setOkMsg] = useState("");
+  const [locked, setLocked] = useState(false);
 
   const draft = useMemo(() => loadDraft(token), [token]);
   const answersList = useMemo(() => toAnswerList(draft), [draft]);
@@ -75,8 +73,17 @@ export default function MemberSubmitPage() {
     setErr("");
     setOkMsg("");
     try {
-      // Optional: sanity check token still valid (nice UX)
-      await portalLoad(token);
+      // Sanity check token still valid + get assignment status
+      const p = await portalLoad(token);
+      const assignmentStatus = String(p?.assignment?.status || "").toLowerCase();
+
+      // ✅ LOCK: already responded
+      if (assignmentStatus === "responded") {
+        setLocked(true);
+        setOkMsg("This evaluation has already been completed. You can view your submission summary.");
+        nav(`/member/${token}/thank-you`, { replace: true });
+        return;
+      }
 
       const res = await portalSubmitResponses(token, answersList, true);
 
@@ -111,19 +118,21 @@ export default function MemberSubmitPage() {
 
         {okMsg ? (
           <div style={{ marginTop: 12 }}>
-            <ui.Badge tone="green">OK</ui.Badge>
-            <div style={{ marginTop: 8, color: "#065F46", fontFamily: "monospace", fontSize: 12 }}>{okMsg}</div>
+            <ui.Badge tone={locked ? "amber" : "green"}>{locked ? "Completed" : "OK"}</ui.Badge>
+            <div style={{ marginTop: 8, color: locked ? "#92400E" : "#065F46", fontFamily: "monospace", fontSize: 12 }}>
+              {okMsg}
+            </div>
           </div>
         ) : null}
 
         <div style={{ marginTop: 14, display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
           <ui.Button
             variant="primary"
-            disabled={busy || !canSubmit}
+            disabled={busy || locked || !canSubmit}
             onClick={submitNow}
-            title={!canSubmit ? "Answer at least one question first" : "Submit answers"}
+            title={locked ? "Already completed" : !canSubmit ? "Answer at least one question first" : "Submit answers"}
           >
-            {busy ? "Submitting..." : "Submit →"}
+            {busy ? "Submitting..." : locked ? "Already submitted" : "Submit →"}
           </ui.Button>
 
           <Link to={`/member/${token}/questions`} style={{ alignSelf: "center", fontWeight: 900, color: "#0F172A" }}>
@@ -132,6 +141,10 @@ export default function MemberSubmitPage() {
 
           <Link to={`/member/${token}/evaluation`} style={{ alignSelf: "center", fontWeight: 900, color: "#0F172A" }}>
             View evaluation →
+          </Link>
+
+          <Link to={`/member/${token}/thank-you`} style={{ alignSelf: "center", fontWeight: 900, color: "#0F172A" }}>
+            View submission summary →
           </Link>
         </div>
 

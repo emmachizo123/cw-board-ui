@@ -8,15 +8,15 @@
  *
  * What it does:
  * - Shows a confirmation message after successful submission.
- * - Optionally loads portal context + responses to display a lightweight summary:
- *     - participant name/email
+ * - Loads portal context + saved responses to display a lightweight summary:
+ *     - respondent name/email
  *     - evaluation tenant/sector/year
- *     - participant status + responded_at (if available)
+ *     - assignment status + responded_at (assignment-first)
  *     - answered count (based on saved responses)
  *
  * Notes:
- * - This page is intentionally read-only.
- * - If the token is invalid/expired, it shows a safe error and a link back to /member/invite.
+ * - Read-only page.
+ * - If token is invalid/expired, shows safe error and link back to /member/invite.
  */
 
 import React, { useEffect, useMemo, useState } from "react";
@@ -33,8 +33,11 @@ export default function MemberThankYouPage() {
   const [portal, setPortal] = useState(null);
   const [responses, setResponses] = useState(null);
 
-  const participant = portal?.participant || {};
+  // ✅ API shape: { assignment, respondent, subject?, evaluation, questions }
+  const assignment = portal?.assignment || {};
+  const participant = portal?.respondent || {};
   const evaluation = portal?.evaluation || {};
+
   const questions = Array.isArray(portal?.questions) ? portal.questions : [];
   const items = Array.isArray(responses?.items) ? responses.items : [];
 
@@ -49,11 +52,12 @@ export default function MemberThankYouPage() {
       const r = byId.get(qid);
       if (!r) continue;
 
+      // rating / yesno strict; everything else is treated like "comment/text"
       if (at === "rating") {
         if (r.score !== null && r.score !== undefined) n += 1;
       } else if (at === "yesno") {
         if (r.score === 0 || r.score === 1) n += 1;
-      } else if (at === "comment") {
+      } else {
         if (String(r.comment || "").trim()) n += 1;
       }
     }
@@ -73,9 +77,17 @@ export default function MemberThankYouPage() {
     setBusy(true);
 
     try {
-      const [p, r] = await Promise.all([portalLoad(t), portalGetResponses(t)]);
+      // Load portal first (required)
+      const p = await portalLoad(t);
       setPortal(p);
-      setResponses(r);
+
+      // Responses are nice-to-have; don't fail the whole page if this errors
+      try {
+        const r = await portalGetResponses(t);
+        setResponses(r);
+      } catch (e) {
+        setResponses(null);
+      }
     } catch (e) {
       setErr(String(e?.message || e));
     } finally {
@@ -93,8 +105,10 @@ export default function MemberThankYouPage() {
   const templateCode = instrument?.template_code || "DEFAULT";
   const version = instrument?.version ?? 1;
 
-  const respondedAt = participant?.responded_at || null;
-  const status = String(participant?.status || "").toLowerCase();
+  // ✅ assignment-first “truth”
+  const statusRaw = String(assignment?.status || participant?.status || "").trim();
+  const status = statusRaw.toLowerCase();
+  const respondedAt = assignment?.responded_at || participant?.responded_at || null;
 
   return (
     <div style={pageWrap()}>
@@ -130,7 +144,7 @@ export default function MemberThankYouPage() {
 
                 <div style={row()}>
                   <span style={label()}>Status</span>
-                  <span style={pill(status)}>{participant?.status || "—"}</span>
+                  <span style={pill(status)}>{statusRaw ? statusRaw : "—"}</span>
                 </div>
 
                 <div style={row()}>
@@ -192,9 +206,9 @@ export default function MemberThankYouPage() {
               </div>
             </div>
 
-            {status !== "responded" ? (
+            {status && status !== "responded" ? (
               <div style={warnBox()}>
-                It looks like your participant status is not marked as <b>responded</b> yet.
+                It looks like your <b>assignment</b> is not marked as <b>responded</b> yet.
                 If you just submitted, click <b>Refresh summary</b>. If it still doesn’t update,
                 go back to your submit page and try again.
               </div>

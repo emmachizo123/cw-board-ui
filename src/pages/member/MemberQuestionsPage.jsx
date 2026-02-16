@@ -1,24 +1,23 @@
 /**
  * src/pages/member/MemberQuestionsPage.jsx
  * -----------------------------------------
- * Board Member Portal — Questions
+ * Board Member Portal — Questions (Assignment-based)
  *
- * What this page does:
- * - Loads the portal payload using token:
- *   - participant + evaluation + active questions
- * - Renders questions grouped by dimension (section cards)
- * - Captures answers (rating / yesno / comment)
- * - Persists draft answers in sessionStorage keyed by token
- * - Navigates to Submit step
+ * OPTION B (Lock portal once responded):
+ * - If assignment.status === "responded", block answering UI
+ * - Show message: "You’ve already completed this evaluation."
  *
- * UX polish included:
- * - Disable “Continue → Submit” until all required answers are done
- * - OR allow proceed with confirm modal when incomplete
+ * Still includes backend-hydration fix:
+ * - If local draft is empty, hydrate answers from backend responses
+ *
+ * Notes:
+ * - Backend payload shape:
+ *   { assignment, respondent, subject, evaluation, questions }
  */
 
 import React, { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams, Link } from "react-router-dom";
-import { portalLoad } from "../../api/portalApi.js";
+import { portalLoad, portalGetResponses } from "../../api/portalApi.js";
 import { MemberUI as ui } from "./memberUi.jsx";
 
 /** Build the per-token storage key for draft answers. */
@@ -45,6 +44,26 @@ function saveDraft(token, obj) {
   }
 }
 
+/**
+ * Convert backend response items -> draft shape:
+ * [{question_id, score, comment}] => { [qid]: {score, comment} }
+ */
+function responsesToDraft(items) {
+  const out = {};
+  const arr = Array.isArray(items) ? items : [];
+  for (const it of arr) {
+    const qid = String(it?.question_id || "").trim();
+    if (!qid) continue;
+
+    const hasScore = typeof it?.score === "number";
+    out[qid] = {
+      score: hasScore ? it.score : null,
+      comment: typeof it?.comment === "string" ? it.comment : null,
+    };
+  }
+  return out;
+}
+
 /** Count an answer as "answered" depending on the answer_type. */
 function isAnswered(answerType, a) {
   const at = String(answerType || "").toLowerCase();
@@ -54,7 +73,6 @@ function isAnswered(answerType, a) {
     return typeof a.score === "number";
   }
 
-  // comment (or fallback)
   return typeof a.comment === "string" && a.comment.trim().length > 0;
 }
 
@@ -84,7 +102,6 @@ function progressFillStyle(pct) {
 
 /**
  * Minimal modal component (no dependencies).
- * Uses ui.Button + ui.Badge if available; otherwise renders basic buttons.
  */
 function ConfirmModal({ open, title, message, confirmLabel, onConfirm, onClose }) {
   if (!open) return null;
@@ -103,7 +120,6 @@ function ConfirmModal({ open, title, message, confirmLabel, onConfirm, onClose }
         padding: 14,
       }}
       onMouseDown={(e) => {
-        // click outside closes
         if (e.target === e.currentTarget) onClose?.();
       }}
     >
@@ -163,7 +179,7 @@ export default function MemberQuestionsPage() {
   const [err, setErr] = useState("");
   const [payload, setPayload] = useState(null);
 
-  // answers shape: { [question_id]: { score?: number, comment?: string } }
+  // answers shape: { [question_id]: { score?: number|null, comment?: string|null } }
   const [answers, setAnswers] = useState(() => loadDraft(token));
 
   // confirm modal
@@ -174,7 +190,7 @@ export default function MemberQuestionsPage() {
     setAnswers(loadDraft(token));
   }, [token]);
 
-  // load portal payload
+  // load portal payload + hydrate answers from backend if local draft is empty
   useEffect(() => {
     let alive = true;
 
@@ -185,6 +201,17 @@ export default function MemberQuestionsPage() {
         const data = await portalLoad(token);
         if (!alive) return;
         setPayload(data);
+
+        // If there's no draft, hydrate from backend saved responses
+        const currentDraft = loadDraft(token);
+        const hasAnyDraft = currentDraft && Object.keys(currentDraft).length > 0;
+
+        if (!hasAnyDraft) {
+          const resp = await portalGetResponses(token);
+          if (!alive) return;
+          const hydrated = responsesToDraft(resp?.items);
+          setAnswers(hydrated);
+        }
       } catch (e) {
         if (!alive) return;
         setErr(String(e?.message || e));
@@ -200,7 +227,7 @@ export default function MemberQuestionsPage() {
     };
   }, [token]);
 
-  // persist draft answers
+  // persist draft answers (won't matter when locked, but safe to keep)
   useEffect(() => {
     if (!token) return;
     saveDraft(token, answers);
@@ -215,7 +242,7 @@ export default function MemberQuestionsPage() {
       if (!m.has(d)) m.set(d, []);
       m.get(d).push(q);
     }
-    return Array.from(m.entries()); // [ [dimension, qs[]], ... ]
+    return Array.from(m.entries());
   }, [questions]);
 
   const answeredCount = useMemo(() => {
@@ -243,22 +270,31 @@ export default function MemberQuestionsPage() {
     } catch {}
   };
 
+  // --- payload fields ---
   const evalId = payload?.evaluation?.evaluation_id;
   const tenant = payload?.evaluation?.tenant_name;
   const instrument = payload?.evaluation?.instrument;
 
-  /** Navigate to submit with guard. */
-  const goSubmit = () => {
-    // no data yet? don't proceed
-    if (!payload || busy) return;
+  const assignment = payload?.assignment;
+  const assignmentType = assignment?.assignment_type;
+  const assignmentStatus = String(assignment?.status || "").toLowerCase();
 
-    // if complete -> direct
-    if (allAnswered) {
+  const respondent = payload?.respondent;
+  const subject = payload?.subject;
+
+  // ✅ LOCK: once responded
+  const isLocked = assignmentStatus === "responded";
+
+  /** Navigate to submit with guard. */
+  const goSubmit = (force = false) => {
+    if (!payload || busy) return;
+    if (isLocked) return; // locked means no more submit from here
+
+    if (allAnswered || force) {
       nav(`/member/${token}/submit`);
       return;
     }
 
-    // incomplete -> confirm modal
     setConfirmOpen(true);
   };
 
@@ -272,37 +308,37 @@ export default function MemberQuestionsPage() {
         {/* Top status row */}
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
           {busy ? <ui.Badge tone="gray">Loading…</ui.Badge> : null}
+
           {payload ? (
             <>
               <ui.Badge tone="gray">Evaluation: {evalId || "—"}</ui.Badge>
               <ui.Badge tone="gray">Tenant: {tenant || "—"}</ui.Badge>
+
+              <ui.Badge tone="gray">Assignment: {assignmentType || "—"}</ui.Badge>
+              <ui.Badge tone={assignmentStatus === "responded" ? "green" : "amber"}>
+                Status: {assignment?.status || "—"}
+              </ui.Badge>
+
+              {respondent?.full_name || respondent?.email ? (
+                <ui.Badge tone="gray">Respondent: {respondent?.full_name || respondent?.email}</ui.Badge>
+              ) : null}
+
+              {subject?.full_name || subject?.email ? (
+                <ui.Badge tone="gray">Subject: {subject?.full_name || subject?.email}</ui.Badge>
+              ) : null}
+
               <ui.Badge tone="gray">
                 Questionnaire: {instrument?.template_code || "—"} v{instrument?.version ?? "—"}
               </ui.Badge>
+
               <ui.Badge tone={remaining === 0 ? "green" : "amber"}>
                 Progress: {answeredCount}/{totalCount}
               </ui.Badge>
-              <ui.Badge tone="gray">{remaining === 0 ? "All answered" : `${remaining} remaining`}</ui.Badge>
             </>
           ) : (
             <ui.Badge tone="gray">Token: {token ? `${String(token).slice(0, 8)}…` : "—"}</ui.Badge>
           )}
         </div>
-
-        {/* Progress bar */}
-        {payload ? (
-          <div style={{ marginTop: 10 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
-              <div style={{ fontSize: 12, fontWeight: 900, color: "#0F172A" }}>{progressPct}% complete</div>
-              <div style={{ fontSize: 12, color: "#64748B" }}>
-                Tip: You can leave and come back — drafts stay in this browser.
-              </div>
-            </div>
-            <div style={progressBarStyle()}>
-              <div style={progressFillStyle(progressPct)} />
-            </div>
-          </div>
-        ) : null}
 
         {/* Error block */}
         {err ? (
@@ -320,238 +356,264 @@ export default function MemberQuestionsPage() {
           </div>
         ) : null}
 
-        {/* Sticky action bar */}
-        <div
-          style={{
-            marginTop: 14,
-            position: "sticky",
-            top: 10,
-            zIndex: 5,
-            background: "rgba(255,255,255,0.92)",
-            backdropFilter: "blur(8px)",
-            border: "1px solid #E5E7EB",
-            borderRadius: 16,
-            padding: 12,
-            boxShadow: "0 6px 18px rgba(15, 23, 42, 0.06)",
-            display: "flex",
-            gap: 10,
-            flexWrap: "wrap",
-            alignItems: "center",
-            justifyContent: "space-between",
-          }}
-        >
-          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
-            {/* ✅ Continue button now guarded */}
-            <ui.Button
-              variant="primary"
-              disabled={busy || !payload || totalCount === 0 || (!allAnswered && remaining > 0)}
-              onClick={goSubmit}
-              title={
-                !payload
-                  ? "Load questions first"
-                  : totalCount === 0
-                  ? "No questions available"
-                  : allAnswered
-                  ? "Continue to submit"
-                  : `Answer all questions to continue (${remaining} remaining)`
-              }
-            >
-              Continue → Submit
-            </ui.Button>
+        {/* ✅ LOCKED STATE UI */}
+        {!busy && payload && isLocked ? (
+          <div
+            style={{
+              marginTop: 14,
+              padding: 14,
+              borderRadius: 16,
+              border: "1px solid #E5E7EB",
+              background: "#F8FAFC",
+              boxShadow: "0 6px 18px rgba(15, 23, 42, 0.06)",
+            }}
+          >
+            <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+              <ui.Badge tone="green">Completed</ui.Badge>
+              <div style={{ fontWeight: 950, color: "#0F172A" }}>You’ve already completed this evaluation.</div>
+            </div>
 
-            {/* ✅ Optional “Continue anyway” path via modal */}
-            {!allAnswered && payload && totalCount > 0 ? (
-              <ui.Button
-                variant="secondary"
-                disabled={busy}
-                onClick={goSubmit}
-                title={`Continue anyway (you have ${remaining} unanswered)`}
-              >
-                Continue anyway…
+            <div style={{ marginTop: 8, color: "#475569", fontSize: 13, lineHeight: 1.45 }}>
+              Your submission has been recorded. If you need to review your submission summary, open the Thank-you page.
+            </div>
+
+            <div style={{ marginTop: 12, display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+              <ui.Button variant="primary" onClick={() => nav(`/member/${token}/thank-you`)}>
+                View submission summary →
               </ui.Button>
-            ) : null}
 
-            <ui.Button
-              variant="soft"
-              disabled={busy}
-              onClick={clearAll}
-              title="Clear saved draft answers for this token"
-            >
-              Clear Draft
-            </ui.Button>
+              <ui.Button variant="secondary" onClick={() => nav(`/member/${token}/evaluation`)}>
+                View evaluation →
+              </ui.Button>
 
-            <Link
-              to={`/member/${token}/evaluation`}
-              style={{ alignSelf: "center", fontWeight: 900, color: "#0F172A" }}
-            >
-              View evaluation →
-            </Link>
+              <Link to="/member/invite" style={{ alignSelf: "center", fontWeight: 900, color: "#0F172A" }}>
+                Use another invite →
+              </Link>
+            </div>
           </div>
+        ) : null}
 
-          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
-            {payload ? (
-              <ui.Badge tone={allAnswered ? "green" : "amber"}>
-                {allAnswered ? "Ready to submit" : `${remaining} unanswered`}
-              </ui.Badge>
-            ) : null}
-          </div>
-        </div>
+        {/* NORMAL (UNLOCKED) FLOW */}
+        {!busy && payload && !isLocked ? (
+          <>
+            {/* Progress bar */}
+            <div style={{ marginTop: 10 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+                <div style={{ fontSize: 12, fontWeight: 900, color: "#0F172A" }}>{progressPct}% complete</div>
+                <div style={{ fontSize: 12, color: "#64748B" }}>
+                  Tip: You can leave and come back — drafts stay in this browser.
+                </div>
+              </div>
+              <div style={progressBarStyle()}>
+                <div style={progressFillStyle(progressPct)} />
+              </div>
+            </div>
 
-        {/* Questions */}
-        <div style={{ marginTop: 16, display: "grid", gap: 14 }}>
-          {byDimension.map(([dim, qs]) => (
+            {/* Sticky action bar */}
             <div
-              key={dim}
               style={{
+                marginTop: 14,
+                position: "sticky",
+                top: 10,
+                zIndex: 5,
+                background: "rgba(255,255,255,0.92)",
+                backdropFilter: "blur(8px)",
                 border: "1px solid #E5E7EB",
-                borderRadius: 18,
-                padding: 14,
-                background: "#FFFFFF",
-                boxShadow: "0 6px 20px rgba(15, 23, 42, 0.05)",
+                borderRadius: 16,
+                padding: 12,
+                boxShadow: "0 6px 18px rgba(15, 23, 42, 0.06)",
+                display: "flex",
+                gap: 10,
+                flexWrap: "wrap",
+                alignItems: "center",
+                justifyContent: "space-between",
               }}
             >
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "flex-start",
-                  justifyContent: "space-between",
-                  gap: 10,
-                  flexWrap: "wrap",
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: 14, fontWeight: 950, color: "#0F172A" }}>{dim}</div>
-                  <div style={{ marginTop: 3, fontSize: 12, color: "#64748B" }}>
-                    Answer honestly — this improves the accuracy of the board evaluation report.
-                  </div>
-                </div>
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+                <ui.Button
+                  variant="primary"
+                  disabled={busy || !payload || totalCount === 0 || !allAnswered}
+                  onClick={() => goSubmit(false)}
+                  title={
+                    !payload
+                      ? "Load questions first"
+                      : totalCount === 0
+                      ? "No questions available"
+                      : allAnswered
+                      ? "Continue to submit"
+                      : `Answer all questions to continue (${remaining} remaining)`
+                  }
+                >
+                  Continue → Submit
+                </ui.Button>
 
-                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                  <ui.Badge tone="gray">{qs.length} questions</ui.Badge>
-                  <ui.Badge tone="gray">
-                    Answered:{" "}
-                    {qs.filter((q) => isAnswered(q.answer_type, answers?.[q.question_id])).length}/{qs.length}
-                  </ui.Badge>
-                </div>
+                {!allAnswered && payload && totalCount > 0 ? (
+                  <ui.Button
+                    variant="secondary"
+                    disabled={busy}
+                    onClick={() => setConfirmOpen(true)}
+                    title={`Continue anyway (you have ${remaining} unanswered)`}
+                  >
+                    Continue anyway…
+                  </ui.Button>
+                ) : null}
+
+                <ui.Button variant="soft" disabled={busy} onClick={clearAll} title="Clear saved draft answers for this token">
+                  Clear Draft
+                </ui.Button>
+
+                <Link to={`/member/${token}/evaluation`} style={{ alignSelf: "center", fontWeight: 900, color: "#0F172A" }}>
+                  View evaluation →
+                </Link>
               </div>
 
-              <div style={{ marginTop: 12, display: "grid", gap: 12 }}>
-                {qs.map((q, idx) => {
-                  const qid = q.question_id;
-                  const a = answers?.[qid] || {};
-                  const at = String(q.answer_type || "").toLowerCase();
-                  const answered = isAnswered(at, a);
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+                <ui.Badge tone={allAnswered ? "green" : "amber"}>{allAnswered ? "Ready to submit" : `${remaining} unanswered`}</ui.Badge>
+              </div>
+            </div>
 
-                  return (
-                    <div
-                      key={qid}
-                      style={{
-                        border: "1px solid #E5E7EB",
-                        borderRadius: 16,
-                        padding: 12,
-                        background: answered ? "#F8FAFF" : "#FFFFFF",
-                      }}
-                    >
-                      <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
-                        <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-                          <div
-                            style={{
-                              width: 28,
-                              height: 28,
-                              borderRadius: 10,
-                              display: "grid",
-                              placeItems: "center",
-                              fontWeight: 950,
-                              color: "#0F172A",
-                              background: "#EEF2FF",
-                              border: "1px solid #E5E7EB",
-                            }}
-                          >
-                            {idx + 1}
-                          </div>
-
-                          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                            <ui.Badge tone="purple">{at || "unknown"}</ui.Badge>
-                            <ui.Badge tone="gray">Weight: {q.weight ?? 1}</ui.Badge>
-                            {answered ? <ui.Badge tone="green">✓ Answered</ui.Badge> : <ui.Badge tone="amber">Pending</ui.Badge>}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div style={{ marginTop: 10, fontWeight: 900, color: "#0F172A", lineHeight: 1.35 }}>
-                        {q.text}
-                      </div>
-
-                      <div style={{ marginTop: 10 }}>
-                        {at === "rating" ? (
-                          <ui.Field label="Rating (1–5)">
-                            <select
-                              value={typeof a.score === "number" ? String(a.score) : ""}
-                              onChange={(e) =>
-                                setAnswer(qid, { score: e.target.value ? Number(e.target.value) : null })
-                              }
-                              style={ui.inputStyle()}
-                            >
-                              <option value="">Select…</option>
-                              {[1, 2, 3, 4, 5].map((n) => (
-                                <option key={n} value={String(n)}>
-                                  {n}
-                                </option>
-                              ))}
-                            </select>
-                          </ui.Field>
-                        ) : at === "yesno" ? (
-                          <ui.Field label="Yes / No">
-                            <select
-                              value={typeof a.score === "number" ? String(a.score) : ""}
-                              onChange={(e) =>
-                                setAnswer(qid, { score: e.target.value ? Number(e.target.value) : null })
-                              }
-                              style={ui.inputStyle()}
-                            >
-                              <option value="">Select…</option>
-                              <option value="1">Yes</option>
-                              <option value="0">No</option>
-                            </select>
-                          </ui.Field>
-                        ) : (
-                          <ui.Field label="Comment">
-                            <textarea
-                              value={a.comment || ""}
-                              onChange={(e) => setAnswer(qid, { comment: e.target.value })}
-                              style={ui.textareaStyle(120)}
-                              spellCheck={false}
-                              placeholder="Type your comment…"
-                            />
-                          </ui.Field>
-                        )}
+            {/* Questions */}
+            <div style={{ marginTop: 16, display: "grid", gap: 14 }}>
+              {byDimension.map(([dim, qs]) => (
+                <div
+                  key={dim}
+                  style={{
+                    border: "1px solid #E5E7EB",
+                    borderRadius: 18,
+                    padding: 14,
+                    background: "#FFFFFF",
+                    boxShadow: "0 6px 20px rgba(15, 23, 42, 0.05)",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+                    <div>
+                      <div style={{ fontSize: 14, fontWeight: 950, color: "#0F172A" }}>{dim}</div>
+                      <div style={{ marginTop: 3, fontSize: 12, color: "#64748B" }}>
+                        Answer honestly — this improves the accuracy of the board evaluation report.
                       </div>
                     </div>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
 
-          {!busy && payload && questions.length === 0 ? (
-            <div style={{ padding: 12, borderRadius: 16, border: "1px solid #FED7AA", background: "#FFF7ED" }}>
-              <ui.Badge tone="amber">No active questions found for this evaluation.</ui.Badge>
-            </div>
-          ) : null}
-        </div>
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                      <ui.Badge tone="gray">{qs.length} questions</ui.Badge>
+                      <ui.Badge tone="gray">
+                        Answered: {qs.filter((q) => isAnswered(q.answer_type, answers?.[q.question_id])).length}/{qs.length}
+                      </ui.Badge>
+                    </div>
+                  </div>
 
-        {/* ✅ Confirm modal */}
-        <ConfirmModal
-          open={confirmOpen}
-          title="Some questions are unanswered"
-          message={`You still have ${remaining} unanswered question(s). You can go back to complete them, or continue to Submit anyway.`}
-          confirmLabel="Continue to Submit"
-          onClose={() => setConfirmOpen(false)}
-          onConfirm={() => {
-            setConfirmOpen(false);
-            nav(`/member/${token}/submit`);
-          }}
-        />
+                  <div style={{ marginTop: 12, display: "grid", gap: 12 }}>
+                    {qs.map((q, idx) => {
+                      const qid = q.question_id;
+                      const a = answers?.[qid] || {};
+                      const at = String(q.answer_type || "").toLowerCase();
+                      const answered = isAnswered(at, a);
+
+                      return (
+                        <div
+                          key={qid}
+                          style={{
+                            border: "1px solid #E5E7EB",
+                            borderRadius: 16,
+                            padding: 12,
+                            background: answered ? "#F8FAFF" : "#FFFFFF",
+                          }}
+                        >
+                          <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+                            <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+                              <div
+                                style={{
+                                  width: 28,
+                                  height: 28,
+                                  borderRadius: 10,
+                                  display: "grid",
+                                  placeItems: "center",
+                                  fontWeight: 950,
+                                  color: "#0F172A",
+                                  background: "#EEF2FF",
+                                  border: "1px solid #E5E7EB",
+                                }}
+                              >
+                                {idx + 1}
+                              </div>
+
+                              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                                <ui.Badge tone="purple">{at || "unknown"}</ui.Badge>
+                                <ui.Badge tone="gray">Weight: {q.weight ?? 1}</ui.Badge>
+                                {answered ? <ui.Badge tone="green">✓ Answered</ui.Badge> : <ui.Badge tone="amber">Pending</ui.Badge>}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div style={{ marginTop: 10, fontWeight: 900, color: "#0F172A", lineHeight: 1.35 }}>{q.text}</div>
+
+                          <div style={{ marginTop: 10 }}>
+                            {at === "rating" ? (
+                              <ui.Field label="Rating (1–5)">
+                                <select
+                                  value={typeof a.score === "number" ? String(a.score) : ""}
+                                  onChange={(e) => setAnswer(qid, { score: e.target.value ? Number(e.target.value) : null })}
+                                  style={ui.inputStyle()}
+                                >
+                                  <option value="">Select…</option>
+                                  {[1, 2, 3, 4, 5].map((n) => (
+                                    <option key={n} value={String(n)}>
+                                      {n}
+                                    </option>
+                                  ))}
+                                </select>
+                              </ui.Field>
+                            ) : at === "yesno" ? (
+                              <ui.Field label="Yes / No">
+                                <select
+                                  value={typeof a.score === "number" ? String(a.score) : ""}
+                                  onChange={(e) => setAnswer(qid, { score: e.target.value ? Number(e.target.value) : null })}
+                                  style={ui.inputStyle()}
+                                >
+                                  <option value="">Select…</option>
+                                  <option value="1">Yes</option>
+                                  <option value="0">No</option>
+                                </select>
+                              </ui.Field>
+                            ) : (
+                              <ui.Field label="Comment">
+                                <textarea
+                                  value={a.comment || ""}
+                                  onChange={(e) => setAnswer(qid, { comment: e.target.value })}
+                                  style={ui.textareaStyle(120)}
+                                  spellCheck={false}
+                                  placeholder="Type your comment…"
+                                />
+                              </ui.Field>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+
+              {!busy && payload && questions.length === 0 ? (
+                <div style={{ padding: 12, borderRadius: 16, border: "1px solid #FED7AA", background: "#FFF7ED" }}>
+                  <ui.Badge tone="amber">No active questions found for this assignment.</ui.Badge>
+                </div>
+              ) : null}
+            </div>
+
+            {/* Confirm modal */}
+            <ConfirmModal
+              open={confirmOpen}
+              title="Some questions are unanswered"
+              message={`You still have ${remaining} unanswered question(s). You can go back to complete them, or continue to Submit anyway.`}
+              confirmLabel="Continue to Submit"
+              onClose={() => setConfirmOpen(false)}
+              onConfirm={() => {
+                setConfirmOpen(false);
+                nav(`/member/${token}/submit`);
+              }}
+            />
+          </>
+        ) : null}
       </ui.Card>
     </div>
   );

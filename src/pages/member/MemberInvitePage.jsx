@@ -14,14 +14,13 @@
  *  3) Calls portalLoad(token) to validate token + fetch portal context
  *  4) If valid, navigates to /member/:token/evaluation
  *
- * Dependencies:
- *  - react-router-dom (useNavigate, useParams, useSearchParams)
- *  - src/api/portalApi.js (portalLoad)
+ * Notes:
+ * - Backend payload uses `respondent` (new) but some older data may still use `participant`.
  */
 
 import React, { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { portalLoad } from "../../api/portalApi";
+import { portalLoad } from "../../api/portalApi.js";
 
 export default function MemberInvitePage() {
   const nav = useNavigate();
@@ -37,7 +36,7 @@ export default function MemberInvitePage() {
   const [token, setToken] = useState(initialToken);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [preview, setPreview] = useState(null); // optional: shows who/what this link is for
+  const [preview, setPreview] = useState(null); // shows who/what this link is for
 
   // Keep input in sync if user hits /member/invite/:token directly
   useEffect(() => {
@@ -58,14 +57,22 @@ export default function MemberInvitePage() {
       setBusy(true);
       const data = await portalLoad(trimmed);
 
-      // Optional preview info (safe + useful)
+      // ✅ Be backward/forward compatible:
+      // New: data.respondent
+      // Old: data.participant
+      const person = data?.respondent || data?.participant || null;
+
+      const statusText = String(
+        data?.assignment?.status || person?.status || ""
+      ).trim();
+
       setPreview({
-        participant: data?.participant,
-        evaluation: data?.evaluation,
+        person,
+        evaluation: data?.evaluation || null,
         questionCount: Array.isArray(data?.questions) ? data.questions.length : 0,
+        status: statusText,
       });
 
-      // Navigate to the start of the member flow
       nav(`/member/${encodeURIComponent(trimmed)}/evaluation`, { replace: true });
     } catch (e) {
       setError(String(e?.message || e || "Invalid or expired link."));
@@ -140,18 +147,27 @@ export default function MemberInvitePage() {
         {preview ? (
           <div style={previewBox()}>
             <div style={{ fontWeight: 900, marginBottom: 6 }}>Link Preview</div>
+
+            <div style={kvRow()}>
+              <span style={k()}>Status</span>
+              <span style={v()}>{preview.status || "—"}</span>
+            </div>
+
             <div style={kvRow()}>
               <span style={k()}>Email</span>
-              <span style={v()}>{preview.participant?.email || "—"}</span>
+              <span style={v()}>{preview.person?.email || "—"}</span>
             </div>
+
             <div style={kvRow()}>
               <span style={k()}>Name</span>
-              <span style={v()}>{preview.participant?.full_name || "—"}</span>
+              <span style={v()}>{preview.person?.full_name || "—"}</span>
             </div>
+
             <div style={kvRow()}>
               <span style={k()}>Evaluation</span>
               <span style={v()}>{preview.evaluation?.evaluation_id || "—"}</span>
             </div>
+
             <div style={kvRow()}>
               <span style={k()}>Questions</span>
               <span style={v()}>{preview.questionCount}</span>

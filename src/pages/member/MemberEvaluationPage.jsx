@@ -3,10 +3,8 @@
  * ----------------------------------------
  * Board Member: View evaluation context via token.
  *
- * Responsibilities:
- * - Load portal payload (participant + evaluation + questions)
- * - Display evaluation details (tenant, sector, year, regulators, questionnaire)
- * - Provide clear navigation to the Questions page
+ * Lock UX:
+ * - If assignment.status === "responded", hide Start Answering and offer Summary link.
  */
 
 import React, { useEffect, useMemo, useState } from "react";
@@ -46,8 +44,21 @@ export default function MemberEvaluationPage() {
     };
   }, [token]);
 
-  const ev = payload?.evaluation;
-  const p = payload?.participant;
+  const ev = payload?.evaluation || null;
+  const respondent = payload?.respondent || null;
+  const assignment = payload?.assignment || null;
+
+  const statusText = String(assignment?.status || respondent?.status || "").trim();
+  const statusLower = statusText.toLowerCase();
+  const isResponded = statusLower === "responded";
+
+  const statusTone = useMemo(() => {
+    const s = statusLower;
+    if (s === "responded") return "green";
+    if (s === "invited") return "gray";
+    if (s) return "amber";
+    return "gray";
+  }, [statusLower]);
 
   const regulators = useMemo(() => {
     const r = ev?.regulators;
@@ -55,6 +66,9 @@ export default function MemberEvaluationPage() {
   }, [ev]);
 
   const qCount = payload?.questions?.length || 0;
+
+  const templateCode = ev?.instrument?.template_code || "DEFAULT";
+  const version = ev?.instrument?.version ?? 1;
 
   return (
     <div style={ui.pageShellStyle()}>
@@ -66,6 +80,7 @@ export default function MemberEvaluationPage() {
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
           <ui.Badge tone="gray">Token: {(token || "").slice(0, 10)}…</ui.Badge>
           {busy ? <ui.Badge tone="gray">Loading…</ui.Badge> : null}
+          {isResponded ? <ui.Badge tone="green">Completed</ui.Badge> : null}
         </div>
 
         {err ? (
@@ -77,16 +92,22 @@ export default function MemberEvaluationPage() {
 
         {payload ? (
           <div style={{ marginTop: 14, display: "grid", gap: 12 }}>
+            {/* Respondent */}
             <div style={{ border: "1px solid #E5E7EB", borderRadius: 16, padding: 14, background: "#FFFFFF" }}>
-              <div style={{ fontWeight: 950, color: "#0F172A" }}>Participant</div>
+              <div style={{ fontWeight: 950, color: "#0F172A" }}>Respondent</div>
+
               <div style={{ marginTop: 8, display: "flex", gap: 10, flexWrap: "wrap" }}>
-                <ui.Badge tone="gray">{p?.full_name || "—"}</ui.Badge>
-                <ui.Badge tone="gray">{p?.email || "—"}</ui.Badge>
-                {p?.role ? <ui.Badge tone="purple">Role: {p.role}</ui.Badge> : null}
-                {p?.status ? <ui.Badge tone="green">Status: {p.status}</ui.Badge> : null}
+                <ui.Badge tone="gray">{respondent?.full_name || "—"}</ui.Badge>
+                <ui.Badge tone="gray">{respondent?.email || "—"}</ui.Badge>
+                {respondent?.role ? <ui.Badge tone="purple">Role: {respondent.role}</ui.Badge> : null}
+
+                {statusText ? <ui.Badge tone={statusTone}>Status: {statusText}</ui.Badge> : <ui.Badge tone="gray">Status: —</ui.Badge>}
+
+                {assignment?.assignment_type ? <ui.Badge tone="gray">Assignment: {assignment.assignment_type}</ui.Badge> : null}
               </div>
             </div>
 
+            {/* Evaluation */}
             <div style={{ border: "1px solid #E5E7EB", borderRadius: 16, padding: 14, background: "#FFFFFF" }}>
               <div style={{ fontWeight: 950, color: "#0F172A" }}>Evaluation</div>
 
@@ -122,7 +143,7 @@ export default function MemberEvaluationPage() {
                   <div style={{ fontSize: 12, color: "#64748B", fontWeight: 900 }}>Questionnaire</div>
                   <div style={{ marginTop: 6, display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
                     <ui.Badge tone="gray">
-                      {ev?.instrument?.template_code || "DEFAULT"} v{String(ev?.instrument?.version ?? 1)}
+                      {templateCode} v{String(version)}
                     </ui.Badge>
                     <ui.Badge tone="green">Questions: {qCount}</ui.Badge>
                   </div>
@@ -130,24 +151,45 @@ export default function MemberEvaluationPage() {
               </div>
 
               <div style={{ marginTop: 14, display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
-                <ui.Button
-                  variant="primary"
-                  disabled={busy}
-                  onClick={() => nav(`/member/${token}/questions`)}
-                  title="Go to questions"
-                >
-                  Start answering →
-                </ui.Button>
+                {!isResponded ? (
+                  <>
+                    <ui.Button
+                      variant="primary"
+                      disabled={busy}
+                      onClick={() => nav(`/member/${token}/questions`)}
+                      title="Go to questions"
+                    >
+                      Start answering →
+                    </ui.Button>
 
-                <Link to={`/member/${token}/questions`} style={{ alignSelf: "center", fontWeight: 900, color: "#0F172A" }}>
-                  Go to Questions →
-                </Link>
+                    <Link to={`/member/${token}/questions`} style={{ alignSelf: "center", fontWeight: 900, color: "#0F172A" }}>
+                      Go to Questions →
+                    </Link>
+                  </>
+                ) : (
+                  <>
+                    <ui.Button
+                      variant="primary"
+                      disabled={busy}
+                      onClick={() => nav(`/member/${token}/thank-you`)}
+                      title="View submission summary"
+                    >
+                      View submission summary →
+                    </ui.Button>
+
+                    <Link to={`/member/${token}/thank-you`} style={{ alignSelf: "center", fontWeight: 900, color: "#0F172A" }}>
+                      Go to Thank you →
+                    </Link>
+                  </>
+                )}
               </div>
             </div>
           </div>
-        ) : (
-          !busy ? <ui.Badge tone="amber" style={{ marginTop: 12 }}>No payload loaded.</ui.Badge> : null
-        )}
+        ) : !busy ? (
+          <ui.Badge tone="amber" style={{ marginTop: 12 }}>
+            No payload loaded.
+          </ui.Badge>
+        ) : null}
       </ui.Card>
     </div>
   );
